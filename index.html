@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QRコード プレビュー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; }
+  .bg-hero { background: linear-gradient(135deg, #0f766e 0%, #14b8a6 45%, #5eead4 100%); }
+  .qr-cell { shape-rendering: crispEdges; }
+</style>
+</head>
+<body class="bg-hero min-h-screen p-4 md:p-8">
+<div class="max-w-5xl mx-auto">
+  <header class="text-white mb-6">
+    <h1 class="text-3xl md:text-4xl font-bold drop-shadow">QRコード プレビュー</h1>
+    <p class="text-teal-50 mt-1">テキスト/URL を入力して、ハッシュ視覚化プレビューを生成します</p>
+  </header>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+    <section class="bg-white/95 backdrop-blur rounded-2xl shadow-2xl p-6">
+      <h2 class="text-xl font-bold text-teal-900 mb-3">入力</h2>
+      <label class="block text-sm font-semibold text-slate-700 mb-1" for="textInput">テキスト/URL</label>
+      <textarea id="textInput" rows="5" aria-label="エンコードするテキスト" class="w-full px-3 py-2 rounded-lg border border-teal-200 focus:ring-2 focus:ring-teal-400" placeholder="例: https://example.com/"></textarea>
+      <p class="text-xs text-slate-500 mt-1"><span id="charCount">0</span> 文字</p>
+
+      <div class="grid grid-cols-2 gap-3 mt-4">
+        <div>
+          <label class="block text-sm font-semibold text-slate-700 mb-1" for="sizeRange">サイズ</label>
+          <input id="sizeRange" type="range" min="128" max="512" step="16" value="256" aria-label="サイズ" class="w-full">
+          <p class="text-xs text-slate-500"><span id="sizeVal">256</span> px</p>
+        </div>
+        <div>
+          <label class="block text-sm font-semibold text-slate-700 mb-1" for="gridSize">グリッド密度</label>
+          <select id="gridSize" aria-label="グリッド密度" class="w-full px-3 py-2 rounded-lg border border-teal-200">
+            <option value="16">16 × 16</option>
+            <option value="21" selected>21 × 21 (QR v1風)</option>
+            <option value="25">25 × 25 (QR v2風)</option>
+            <option value="29">29 × 29 (QR v3風)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-sm font-semibold text-slate-700 mb-1" for="fgColor">前景色</label>
+          <input id="fgColor" type="color" value="#0f172a" aria-label="前景色" class="w-full h-10 rounded-lg border border-teal-200 cursor-pointer">
+        </div>
+        <div>
+          <label class="block text-sm font-semibold text-slate-700 mb-1" for="bgColor">背景色</label>
+          <input id="bgColor" type="color" value="#ffffff" aria-label="背景色" class="w-full h-10 rounded-lg border border-teal-200 cursor-pointer">
+        </div>
+      </div>
+
+      <div class="flex gap-2 mt-5">
+        <button id="genBtn" aria-label="プレビュー生成" class="flex-1 bg-gradient-to-r from-teal-600 to-emerald-500 text-white font-bold py-2 rounded-lg shadow hover:opacity-90">生成</button>
+        <button id="dlBtn" aria-label="SVG ダウンロード" class="flex-1 bg-slate-700 text-white font-bold py-2 rounded-lg shadow hover:bg-slate-800">SVG 保存</button>
+      </div>
+
+      <div class="mt-5 bg-amber-50 border-l-4 border-amber-400 p-3 rounded">
+        <p class="text-sm text-amber-800 font-semibold">注意: 簡易プレビュー版</p>
+        <p class="text-xs text-amber-700 mt-1">本ツールはテキストのハッシュ値からビジュアルパターンを生成する <strong>プレビュー（疑似QR）</strong> です。実際のスキャナで読み取れる本物の QRコードを生成するには、専用ライブラリ（qrcode.js 等）または外部ツールをご利用ください。</p>
+      </div>
+    </section>
+
+    <section class="bg-white/95 backdrop-blur rounded-2xl shadow-2xl p-6">
+      <h2 class="text-xl font-bold text-teal-900 mb-3">プレビュー</h2>
+      <div id="qrWrap" class="flex items-center justify-center bg-slate-50 rounded-lg p-4 border-2 border-dashed border-teal-200" style="min-height:320px;">
+        <p class="text-slate-400 text-sm">テキストを入力すると表示されます</p>
+      </div>
+      <div class="mt-4 text-xs text-slate-500 leading-relaxed">
+        <p><strong>パターン構成:</strong> 三隅のファインダーパターン風マーカー + 中央のハッシュビット配列。同一入力は同一パターン（決定論的）になります。</p>
+        <p class="mt-1"><strong>ハッシュ:</strong> <span id="hashOut" class="font-mono text-teal-700">-</span></p>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+// 簡易 32bit ハッシュ (FNV-1a 風)
+function hash32(str) {
+  let h = 0x811c9dc5 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+  }
+  return h >>> 0;
+}
+
+// xorshift32 で擬似乱数列
+function makeRng(seed) {
+  let s = (seed || 1) >>> 0;
+  return function() {
+    s ^= s << 13; s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5; s >>>= 0;
+    return s / 0xffffffff;
+  };
+}
+
+function generateMatrix(text, n) {
+  const h = hash32(text || ' ');
+  const rng = makeRng(h);
+  const m = Array.from({length: n}, () => Array(n).fill(0));
+  // ランダムビット
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      m[y][x] = rng() < 0.48 ? 1 : 0;
+    }
+  }
+  // 対称化（左右ミラー）でQRっぽさ
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < Math.floor(n/2); x++) {
+      m[y][n-1-x] = m[y][x];
+    }
+  }
+  // 三隅にファインダーパターン (7x7) を置く
+  const finder = [
+    [1,1,1,1,1,1,1],
+    [1,0,0,0,0,0,1],
+    [1,0,1,1,1,0,1],
+    [1,0,1,1,1,0,1],
+    [1,0,1,1,1,0,1],
+    [1,0,0,0,0,0,1],
+    [1,1,1,1,1,1,1],
+  ];
+  function placeFinder(ox, oy) {
+    for (let y = 0; y < 7; y++) {
+      for (let x = 0; x < 7; x++) {
+        if (ox+x < n && oy+y < n) m[oy+y][ox+x] = finder[y][x];
+      }
+    }
+    // 周囲セパレータ
+    for (let i = -1; i <= 7; i++) {
+      if (oy-1 >= 0 && ox+i >= 0 && ox+i < n) m[oy-1][ox+i] = 0;
+      if (oy+7 < n && ox+i >= 0 && ox+i < n) m[oy+7][ox+i] = 0;
+      if (ox-1 >= 0 && oy+i >= 0 && oy+i < n) m[oy+i][ox-1] = 0;
+      if (ox+7 < n && oy+i >= 0 && oy+i < n) m[oy+i][ox+7] = 0;
+    }
+  }
+  placeFinder(0, 0);
+  placeFinder(n-7, 0);
+  placeFinder(0, n-7);
+  // タイミングパターン（点線）
+  for (let i = 8; i < n-8; i++) {
+    m[6][i] = (i % 2 === 0) ? 1 : 0;
+    m[i][6] = (i % 2 === 0) ? 1 : 0;
+  }
+  return m;
+}
+
+function buildSvg(matrix, size, fg, bg) {
+  const n = matrix.length;
+  const cell = size / n;
+  let rects = '';
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      if (matrix[y][x]) {
+        rects += `<rect class="qr-cell" x="${(x*cell).toFixed(2)}" y="${(y*cell).toFixed(2)}" width="${cell.toFixed(2)}" height="${cell.toFixed(2)}" fill="${fg}"/>`;
+      }
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img" aria-label="QRコード プレビュー"><rect width="${size}" height="${size}" fill="${bg}"/>${rects}</svg>`;
+}
+
+let currentSvg = '';
+
+function render() {
+  const text = document.getElementById('textInput').value;
+  const size = parseInt(document.getElementById('sizeRange').value, 10);
+  const n = parseInt(document.getElementById('gridSize').value, 10);
+  const fg = document.getElementById('fgColor').value;
+  const bg = document.getElementById('bgColor').value;
+  document.getElementById('charCount').textContent = text.length;
+  document.getElementById('sizeVal').textContent = size;
+  if (!text.trim()) {
+    document.getElementById('qrWrap').innerHTML = '<p class="text-slate-400 text-sm">テキストを入力すると表示されます</p>';
+    document.getElementById('hashOut').textContent = '-';
+    currentSvg = '';
+    return;
+  }
+  const matrix = generateMatrix(text, n);
+  currentSvg = buildSvg(matrix, size, fg, bg);
+  document.getElementById('qrWrap').innerHTML = currentSvg;
+  document.getElementById('hashOut').textContent = '0x' + hash32(text).toString(16).padStart(8, '0');
+}
+
+document.getElementById('genBtn').addEventListener('click', render);
+['textInput','sizeRange','gridSize','fgColor','bgColor'].forEach(id => {
+  document.getElementById(id).addEventListener('input', render);
+});
+
+document.getElementById('dlBtn').addEventListener('click', () => {
+  if (!currentSvg) { alert('先にテキストを入力して生成してください'); return; }
+  const blob = new Blob([currentSvg], { type: 'image/svg+xml' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'qr-preview.svg';
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+});
+
+render();
+</script>
+</body>
+</html>
